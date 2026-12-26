@@ -10,11 +10,15 @@ bukan bungkus WebView.
 
 ## Prinsip
 
-1. **Semua logika dan UI ditulis di Rust.** Satu-satunya pengecualian adalah
-   shim platform Android yang memang tidak bisa dihindari: Activity host,
-   WebView login Spotify, MediaSession/foreground service. Shim itu ditulis
-   setipis mungkin (Kotlin/Java beberapa ratus baris) dan tidak mengandung
-   logika aplikasi — semua keputusan tetap di Rust lewat JNI.
+1. **Full Rust, nol Kotlin/Java.** Semua logika, UI, dan pemanggilan API
+   Android ditulis di Rust. Activity memakai `NativeActivity` lewat crate
+   `android-activity`; WebView login Spotify, CookieManager, MediaSession,
+   dan foreground service dipanggil langsung dari Rust lewat JNI (crate
+   `jni`) ke kelas framework Android — tanpa satu baris pun kode
+   Kotlin/Java di repo. Gradle hanya alat packaging APK, bukan bahasa
+   aplikasi. Pengecualian hanya bila benar-benar penting (mis. subclass
+   Service untuk foreground playback) dan setipis mungkin, dengan
+   persetujuan pemilik — diizinkan 2026-12-26.
 2. **Tanpa server sendiri.** Aplikasi bicara langsung ke Spotify dan YouTube
    Music dari perangkat, seperti Spotube. Cookie `sp_dc` tidak pernah
    meninggalkan HP.
@@ -39,16 +43,14 @@ bukan bungkus WebView.
     untuk UI musik mobile yang polish (list besar, animasi, gesture).
   - **Tauri**: UI-nya web, bukan full Rust — sudah ditolak pemilik.
 
-### Audio: ExoPlayer (Media3) lewat JNI
+### Audio: decoder Rust (symphonia + rodio/oboe)
 
-- Stream YouTube Music format opus/webm dan m4a; decoder murni Rust
-  (symphonia + rodio/cpal) belum andal untuk webm/opus dan tidak memberi
-  background playback, media session, atau audio focus.
-- ExoPlayer menangani buffering, seek, background, notifikasi, dan
-  lockscreen control. Rust mengendalikan lewat JNI; shim Kotlin hanya
-  membungkus player dan service.
-- Keputusan final setelah spike fase 0; rodio tetap opsi cadangan untuk
-  file lokal/offline.
+- Stream YouTube Music dipilih format m4a/AAC (itag 140) yang bisa
+  didecode symphonia, atau opus bila decoder-nya terbukti jalan di spike.
+- Output audio lewat `rodio`/`cpal` (AAudio di Android) atau `oboe`.
+- Background playback, notifikasi media, audio focus, dan lockscreen
+  control diatur dari Rust lewat JNI ke MediaSession/NotificationManager.
+- Tanpa ExoPlayer/Media3 — tidak ada dependensi Java/Kotlin.
 
 ### Jaringan: reqwest + tokio
 
@@ -85,10 +87,9 @@ Azusa-MusicRust/
 │   ├── azusa-core/       # model domain, antrean, library, rekomendasi
 │   ├── azusa-ytm/        # klien InnerTube YouTube Music
 │   ├── azusa-spotify/    # sp_dc -> token (TOTP), GraphQL pathfinder
-│   ├── azusa-player/     # abstraksi player; impl ExoPlayer via JNI
+│   ├── azusa-player/     # decoder + output audio Rust, antrean putar
 │   └── azusa-app/        # UI Slint + android_main + shim JNI
-├── android/              # manifest, shim Kotlin (Activity, login WebView,
-│                         #   MediaSession service), ikon, resource
+├── android/              # manifest + resource saja, tanpa kode Kotlin/Java
 ├── ui/                   # file .slint
 └── PLAN.md
 ```
@@ -101,13 +102,13 @@ soal UI/Android kecuali `azusa-player` di balik trait `Player`.
 ### Fase 0 — Spike pembuktian (paling penting)
 
 - [ ] Scaffold workspace + Slint hello-world jalan di HP (APK debug).
-- [ ] Login Spotify di WebView shim: buka accounts.spotify.com, tangkap
+- [ ] Login Spotify di WebView (dibuat dari Rust via JNI): buka accounts.spotify.com, tangkap
       cookie `sp_dc`/`sp_t` dari CookieManager, serahkan ke Rust.
 - [ ] Porting TOTP + tukar token + satu query GraphQL home; tampilkan
       judul rak personal di layar debug.
 - [ ] Ekstraksi stream: minta URL audio satu videoId dari InnerTube player
       endpoint (client yang tidak kena signature cipher / PO token),
-      putar lewat ExoPlayer dari Rust.
+      putar lewat decoder Rust (symphonia + rodio/oboe).
 - [ ] Kriteria lulus: lagu dari rekomendasi Spotify bisa diputar sampai
       habis di HP pemilik. Kalau ekstraksi stream langsung gagal total,
       rencana cadangan: aplikasi memakai API server Azusa web yang sudah
@@ -154,7 +155,7 @@ soal UI/Android kecuali `azusa-player` di balik trait `Player`.
 | `sp_dc` kedaluwarsa | Login ulang | Deteksi 401 -> minta login WebView lagi, satu klik |
 | Slint Android belum sematang Kotlin | Bug UI/IME/gesture | Pin versi Slint; uji di HP asli tiap fase |
 | Ketentuan layanan YouTube/Spotify | Takedown repo | Rilis terbatas dulu; privasi/terms; tanpa iklan di awal |
-| Shim Kotlin membengkak | "Full Rust" terkikis | Shim hanya host + API platform; review tiap penambahan |
+| JNI ke API Android rawan salah | Crash login/media session | Semua panggilan JNI dibungkus modul Rust bertipe; tes di HP asli |
 
 ## Cara pemilik memantau progres (cuma pakai HP)
 
@@ -170,7 +171,8 @@ soal UI/Android kecuali `azusa-player` di balik trait `Player`.
 
 ## Keputusan yang sudah diambil
 
-- Full Rust (Slint), bukan Tauri/WebView UI — 2026-12-26.
+- Full Rust (Slint), bukan Tauri/WebView UI, dan nol Kotlin/Java —
+  API Android dipanggil dari Rust lewat JNI — 2026-12-26.
 - Repo baru terpisah `Azusa-MusicRust`; versi web tetap hidup dan jadi
   referensi perilaku.
 - Login Spotify cara Spotube (WebView tangkap `sp_dc`) karena akun pemilik
